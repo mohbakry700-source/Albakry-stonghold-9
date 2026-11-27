@@ -35,6 +35,8 @@ wss.on('connection', (ws, req) => {
   }
 
   clients.set(assignedIp, { ws, room });
+  console.log(`[JOIN] ${assignedIp} room=${room}`);
+
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
 
@@ -45,6 +47,13 @@ wss.on('connection', (ws, req) => {
     if ((data[0] >> 4) !== 4) return;
 
     const dstIp = `${data[16]}.${data[17]}.${data[18]}.${data[19]}`;
+    const proto = data[9];
+    const ihl = (data[0] & 0x0f) * 4;
+    const sport = (proto === 6 || proto === 17) && data.length >= ihl + 4 ? data.readUInt16BE(ihl) : 0;
+    const dport = (proto === 6 || proto === 17) && data.length >= ihl + 4 ? data.readUInt16BE(ihl + 2) : 0;
+    const preview = data.slice(ihl + 8).toString('utf8').replace(/[^\x20-\x7E]/g, '.').slice(0, 70);
+    console.log(`[PKT] p=${proto} ${assignedIp}:${sport} -> ${dstIp}:${dport} (${data.length}B) ${preview}`);
+
     const isBroadcast =
       dstIp === '10.99.255.255' ||
       dstIp === '255.255.255.255' ||
@@ -66,7 +75,10 @@ wss.on('connection', (ws, req) => {
 
   const cleanup = () => {
     const entry = clients.get(assignedIp);
-    if (entry && entry.ws === ws) clients.delete(assignedIp);
+    if (entry && entry.ws === ws) {
+      clients.delete(assignedIp);
+      console.log(`[LEAVE] ${assignedIp}`);
+    }
   };
   ws.on('close', cleanup);
   ws.on('error', cleanup);
