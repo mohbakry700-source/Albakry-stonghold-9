@@ -2,9 +2,10 @@ const http = require('http');
 const { URL } = require('url');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 10000;
-const clients = new Map(); // uniqueIp -> { ws, room }
-const hostCache = new Map(); // hostIp -> { payload: Buffer, ts: number }
+const PORT = process.env.PORT || 8080;
+const ALLOWED_SIG = (process.env.ALLOWED_SIG || '').trim().toLowerCase();
+const clients = new Map();
+const hostCache = new Map();
 let ipCounter = 1;
 
 function allocateUniqueIp() {
@@ -34,10 +35,10 @@ function buildFastUdpReply(reqPkt, payload) {
   pkt.writeUInt16BE(Math.floor(Math.random() * 65535), 4);
   pkt.writeUInt16BE(0x4000, 6);
   pkt[8] = 64;
-  pkt[9] = 17; // UDP
+  pkt[9] = 17;
   pkt.writeUInt16BE(0, 10);
-  reqPkt.copy(pkt, 12, 16, 20); // src = Host IP
-  reqPkt.copy(pkt, 16, 12, 16); // dst = Guest IP
+  reqPkt.copy(pkt, 12, 16, 20);
+  reqPkt.copy(pkt, 16, 12, 16);
   pkt.writeUInt16BE(ipv4Checksum(pkt), 10);
 
   const ihl = (reqPkt[0] & 0x0f) * 4;
@@ -46,20 +47,27 @@ function buildFastUdpReply(reqPkt, payload) {
   pkt.writeUInt16BE(hostPort, 20);
   pkt.writeUInt16BE(guestPort, 22);
   pkt.writeUInt16BE(8 + payload.length, 24);
-  pkt.writeUInt16BE(0, 26); // UDP checksum 0 is valid in IPv4
+  pkt.writeUInt16BE(0, 26);
   payload.copy(pkt, 28);
   return pkt;
 }
 
 const server = http.createServer((req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end(`Albakry Ranger Switch Online | Players: ${clients.size} | IPs: ${[...clients.keys()].join(', ')}`);
+  res.end(`Albakry Ranger Switch Online | Players: ${clients.size}`);
 });
 
 const wss = new WebSocketServer({ server });
 
 wss.on('connection', (ws, req) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
+  const sig = (url.searchParams.get('sig') || '').trim().toLowerCase();
+
+  if (ALLOWED_SIG && sig !== ALLOWED_SIG) {
+    ws.close(4003, 'Unofficial APK');
+    return;
+  }
+
   const room = (url.searchParams.get('room') || 'global').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'global';
   const assignedIp = allocateUniqueIp();
 
@@ -69,8 +77,6 @@ wss.on('connection', (ws, req) => {
   }
 
   clients.set(assignedIp, { ws, room });
-  console.log(`[JOIN] ${assignedIp} room=${room}`);
-
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.send(JSON.stringify({ type: 'assign', ip: assignedIp, room }));
@@ -93,9 +99,7 @@ wss.on('connection', (ws, req) => {
       } else if (dport === 47626 && tag === 'SHL7H') {
         const cached = hostCache.get(dstIp);
         if (cached && Date.now() - cached.ts < 15000 && ws.readyState === 1) {
-          const fastPkt = buildFastUdpReply(data, cached.payload);
-          ws.send(fastPkt, { binary: true });
-          console.log(`[FAST-REPLY] ${dstIp}:47626 -> ${assignedIp}:${sport} (${fastPkt.length}B)`);
+          ws.send(buildFastUdpReply(data, cached.payload), { binary: true });
         }
       }
     }
@@ -124,7 +128,6 @@ wss.on('connection', (ws, req) => {
     if (entry && entry.ws === ws) {
       clients.delete(assignedIp);
       hostCache.delete(assignedIp);
-      console.log(`[LEAVE] ${assignedIp}`);
     }
   };
   ws.on('close', cleanup);
